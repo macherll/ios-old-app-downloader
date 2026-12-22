@@ -1,0 +1,11 @@
+# 登录态、密钥、缓存（含 cookies、account、Apple 组件缓存）
+.state/
+
+# 下载的 IPA（几百 MB，且 iTunesMetadata.plist 可能含 Apple ID）
+下载/
+*.ipa
+*.ipa.repack
+*.tmp
+
+# 本机快捷方式（含绝对路径/用户名）
+启动.lnk

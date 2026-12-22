@@ -1,0 +1,24 @@
+ipatool.exe 是官方 v2.8.3 的定制构建，只加了一个命令：list-version-names
+
+用途：列出某 App 全部历史版本的「版本号 + External ID」。
+做法：先调用 ListVersions 拿到全部 softwareVersionExternalIdentifiers，
+再对每个版本调用 App Store 下载元数据接口（sendDownloadProduct），
+读取 item.Metadata["bundleShortVersionString"] 作为版本号；不下载安装包。
+
+重新构建步骤：
+1. 下载 https://github.com/majd/ipatool 的 v2.8.3 源码
+2. 把本目录两个文件放到源码对应位置：
+   appstore_list_version_names.go -> pkg/appstore/appstore_list_version_names.go
+   cmd_list_version_names.go     -> cmd/list_version_names.go
+3. 在 cmd/root.go 的 rootCmd() 里加一行：
+   cmd.AddCommand(listVersionNamesCmd())
+4. go build -o ipatool.exe .
+
+用法示例：
+ipatool list-version-names -i 6451407032 --format json --non-interactive --keychain-passphrase PASS
+输出：{"level":"info","versions":[{"externalVersionId":"...","version":"5.8.7","releaseDate":"..."},...],"success":true}
+
+注意：releaseDate 来自下载元数据，是过期值（很多都显示同一日期），界面不使用它；
+日期/更新说明只对 App Store 页面接口返回的最近 25 条有效。
+
+ipatool 原项目为 MIT 协议（Copyright (c) 2021 Majd Alfhaily），见同目录 LICENSE-ipatool.txt；ipatool.exe 是基于 v2.8.3 的修改版。
