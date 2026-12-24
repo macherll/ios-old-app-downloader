@@ -84,7 +84,7 @@
 - **IPA 安装兼容性**：ipatool 直接下载的 IPA 是 Go 重新打的 ZIP（大量条目带 data descriptor），我们用 .NET 重新打包时又丢了 Unix 权限位，iOS/爱思安装会失败。现在下载完成后会自动 `Repair-IpaZip` 重新打包：保留每个条目的 Unix 权限位（目录 0755、文件 0644、可执行 0755），所有条目尺寸写在本地头里（无 data descriptor），与 iTunes/旧工具产出的结构一致；去更新/伪装旧版/清账号三个功能也会保留权限位。
 
 - **单实例**：重复双击 `启动.cmd` 不会再开第二个窗口，只会把已运行的窗口调到前台（命名互斥量 `Local\OldAppDownloader_SingleInstance`）。
-- **版本号**：`ipatool.exe` 是定制构建（v2.8.3 + 新增 `list-version-names` 命令，补丁源码在 `ipatool-patch\`）。它逐个版本读取 App Store 下载元数据里的 `bundleShortVersionString`，所以**全部历史版本都能显示版本号**（红果短剧 77 个）。首次查询某个 App 约 1 分钟（每个版本一次请求），结果缓存 12 小时在 `.state\versions-<AppID>.json`。
+- **版本号**：`ipatool.exe` 是定制构建（v2.8.3 + 新增 `list-version-names` 命令，补丁源码在 `ipatool-patch\`）。它逐个版本读取 App Store 下载元数据里的 `bundleShortVersionString`，所以**全部历史版本都能显示版本号**（红果短剧 77 个）。请求并发 8 路（可用环境变量 `IPATOOL_VERSION_NAME_WORKERS` 调 1–32）：红果 77 个约 20 秒，QQ音乐 346 个约 50 秒。结果缓存 12 小时在 `.state\versions-<AppID>.json`。注意：部分很老的版本 Apple 返回的元数据是当前版本号（比如 QQ音乐 有几十条显示 21.0.7），这类版本号不可靠。
 - **日期/更新说明**：来自 App Store 页面接口，只有最近 25 条；更老的版本日期/说明为空。下载元数据里的 `releaseDate` 是过期值，不使用。
 - 如果 `list-version-names` 失败，会退回用页面历史对齐最近 25 条，其余显示 External ID。
 - **免费应用**：如果该 App 还没在你账号名下，会自动先「获取」一次授权（等价于在 App Store 点获取），再列版本。
