@@ -2107,7 +2107,7 @@ function Load-Versions {
             IsLatest   = $isLatest
         })
     }
-    $Script:AllVersions = @($rows)
+    $Script:AllVersions = $rows.ToArray()
     Render-VersionList
     Log "共 $($ids.Count) 个历史版本，已列出。双击某一行即可下载。"
     $lblStatus.Text = "就绪：$name 共 $($ids.Count) 个版本"
