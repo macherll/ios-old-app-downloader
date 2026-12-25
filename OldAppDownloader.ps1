@@ -234,6 +234,10 @@ function Invoke-Login {
     if ($lbl) { $lbl.Text = '登录中…' }
     $res = Invoke-Ipatool -Arguments $a -ProgressLabel $lbl -ProgressPrefix '登录中' -ProgressDir @($Script:TmpDir, (Join-Path $Script:CacheRoot 'ipatool'))
     if ($lbl) { $lbl.Text = '就绪' }
+    try {
+        $line = '[{0}] email={1} authCode={2} result={3}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Email, $(if ($AuthCode) { 'yes' } else { 'no' }), (($res.All -replace '\s+', ' ').Trim())
+        Add-Content -LiteralPath (Join-Path $Script:StateHome 'login.log') -Value $line -Encoding UTF8
+    } catch { }
     $j = Get-IpatoolJson $res.All
     if ($j -and $j.success) { return @{ Ok = $true } }
     if ($res.All -match '2FA code is required') { return @{ Ok = $false; Need2FA = $true; Message = '需要双重认证验证码' } }
@@ -244,7 +248,7 @@ function Show-LoginDialog {
     param([string]$PrefillEmail = '')
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = '登录 Apple ID（仅首次需要）'
-    $dlg.ClientSize = New-Object System.Drawing.Size(430, 250)
+    $dlg.ClientSize = New-Object System.Drawing.Size(430, 270)
     $dlg.StartPosition = 'CenterParent'
     $dlg.FormBorderStyle = 'FixedDialog'
     $dlg.MaximizeBox = $false
@@ -266,16 +270,18 @@ function Show-LoginDialog {
     if ($PrefillEmail) { $tbEmail.Text = $PrefillEmail }
     $tbPass  = & $mk '密码：' 52 $true
     $tbCode  = & $mk '2FA 验证码（可选）：' 88 $false
+    $tbCode.MaxLength = 6
+    $tbCode.Add_KeyPress({ param($s, $e) if ($e.KeyChar -notmatch '[0-9]' -and -not [char]::IsControl($e.KeyChar)) { $e.Handled = $true } })
     $lblHint = New-Object System.Windows.Forms.Label
-    $lblHint.Text = "密码只用于这一次登录，不会保存；本地只保存登录态。`r`n首次登录会按需读取 Apple 系统组件（一次性，缓存约 95 MB，之后不再读取）。"
+    $lblHint.Text = "密码只用于这一次登录，不会保存；本地只保存登录态。`r`n密码输错次数过多会被 Apple 安全封禁：请先确认账号和密码，别反复试。`r`n首次登录会按需读取 Apple 系统组件（一次性，缓存约 95 MB，之后不再读取）。"
     $lblHint.Location = New-Object System.Drawing.Point(16, 124); $lblHint.AutoSize = $true
     $dlg.Controls.Add($lblHint)
 
     $btnOk = New-Object System.Windows.Forms.Button
-    $btnOk.Text = '登录'; $btnOk.Location = New-Object System.Drawing.Point(220, 200); $btnOk.Size = New-Object System.Drawing.Size(90, 30)
+    $btnOk.Text = '登录'; $btnOk.Location = New-Object System.Drawing.Point(220, 224); $btnOk.Size = New-Object System.Drawing.Size(90, 30)
     $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = '取消'; $btnCancel.Location = New-Object System.Drawing.Point(320, 200); $btnCancel.Size = New-Object System.Drawing.Size(90, 30)
+    $btnCancel.Text = '取消'; $btnCancel.Location = New-Object System.Drawing.Point(320, 224); $btnCancel.Size = New-Object System.Drawing.Size(90, 30)
     $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.Controls.Add($btnOk); $dlg.Controls.Add($btnCancel)
     $dlg.AcceptButton = $btnOk; $dlg.CancelButton = $btnCancel
@@ -289,8 +295,7 @@ function Show-LoginDialog {
     }
     $r = Invoke-Login -Email $email -Password $pwd -AuthCode $code
     if ($r.Need2FA -and -not $code) {
-        $code = [Microsoft.VisualBasic.Interaction]::InputBox('请输入发送到受信任设备的 6 位验证码：', '双重认证', '')
-        $code = $code.Trim()
+        $code = Show-2FADialog
         if ($code) { $r = Invoke-Login -Email $email -Password $pwd -AuthCode $code }
     }
     if ($r.Ok) {
@@ -298,8 +303,45 @@ function Show-LoginDialog {
         $lblAccount.Text = "账号：$email（已登录）"
         return $true
     }
-    [System.Windows.Forms.MessageBox]::Show("登录失败：`n$($r.Message)", '登录') | Out-Null
+    [System.Windows.Forms.MessageBox]::Show("登录失败：`n$($r.Message)`n`n注意：连续输错密码会被 Apple 安全封禁，请确认账号和密码后再试。", '登录') | Out-Null
     return $false
+}
+
+function Show-2FADialog {
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = '双重认证'
+    $d.ClientSize = New-Object System.Drawing.Size(360, 170)
+    $d.StartPosition = 'CenterParent'
+    $d.FormBorderStyle = 'FixedDialog'
+    $d.MaximizeBox = $false
+    $d.MinimizeBox = $false
+    $d.TopMost = $true
+    $d.Font = $form.Font
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = '请输入发送到受信任设备的 6 位验证码：'
+    $lbl.Location = New-Object System.Drawing.Point(16, 16); $lbl.AutoSize = $true
+    $d.Controls.Add($lbl)
+
+    $tb = New-Object System.Windows.Forms.TextBox
+    $tb.Location = New-Object System.Drawing.Point(16, 46); $tb.Size = New-Object System.Drawing.Size(320, 30)
+    $tb.Font = New-Object System.Drawing.Font('Consolas', 16)
+    $tb.MaxLength = 6
+    $tb.TextAlign = 'Center'
+    $tb.Add_KeyPress({ param($s, $e) if ($e.KeyChar -notmatch '[0-9]' -and -not [char]::IsControl($e.KeyChar)) { $e.Handled = $true } })
+    $d.Controls.Add($tb)
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = '确定'; $ok.Location = New-Object System.Drawing.Point(160, 120); $ok.Size = New-Object System.Drawing.Size(85, 30)
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '取消'; $cancel.Location = New-Object System.Drawing.Point(251, 120); $cancel.Size = New-Object System.Drawing.Size(85, 30)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $d.Controls.Add($ok); $d.Controls.Add($cancel)
+    $d.AcceptButton = $ok; $d.CancelButton = $cancel
+
+    if ($d.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return '' }
+    return $tb.Text.Trim()
 }
 
 function Ensure-Account {

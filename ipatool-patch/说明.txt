@@ -24,3 +24,5 @@ ipatool list-version-names -i 6451407032 --format json --non-interactive --keych
 ipatool 原项目为 MIT 协议（Copyright (c) 2021 Majd Alfhaily），见同目录 LICENSE-ipatool.txt；ipatool.exe 是基于 v2.8.3 的修改版。
 
 list-version-names 现在并发请求（默认 8 路，环境变量 IPATOOL_VERSION_NAME_WORKERS 可调 1-32）。
+
+另打了 login_no_invalid_credentials_retry.patch：去掉「首次密码错误时 ipatool 自动重试一次」的逻辑，避免一次输错给 Apple 记两次失败。
