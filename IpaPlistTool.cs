@@ -1,8 +1,10 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
+using System.Threading.Tasks;
 
 public static class IpaZip
 {
@@ -54,6 +56,103 @@ public static class IpaZip
                 patched++;
             }
             return patched;
+        }
+    }
+
+    // 后台线程重新打包 IPA（避免大文件阻塞 UI），同时更新 progressOut[0] (0~100)
+    public static Task<int> RepackAsync(string srcPath, string dstPath, bool removeMetadata, byte[] replaceMetadata, int[] progressOut)
+    {
+        return Task.Run(() =>
+        {
+            Dictionary<string, uint> attrs = new Dictionary<string, uint>(StringComparer.Ordinal);
+            byte[] buf = new byte[81920];
+            using (ZipArchive z = ZipFile.OpenRead(srcPath))
+            {
+                int total = z.Entries.Count;
+                if (total == 0) throw new Exception("源 IPA 为空");
+                for (int i = 0; i < total; i++)
+                {
+                    ZipArchiveEntry e = z.Entries[i];
+                    attrs[e.FullName] = unchecked((uint)e.ExternalAttributes);
+                }
+                if (File.Exists(dstPath)) File.Delete(dstPath);
+                using (ZipArchive d = ZipFile.Open(dstPath, ZipArchiveMode.Create))
+                {
+                    for (int i = 0; i < total; i++)
+                    {
+                        ZipArchiveEntry e = z.Entries[i];
+                        if (removeMetadata && e.FullName == "iTunesMetadata.plist") continue;
+                        ZipArchiveEntry ne = d.CreateEntry(e.FullName, CompressionLevel.Fastest);
+                        if (!e.FullName.EndsWith("/"))
+                        {
+                            using (Stream inS = e.Open())
+                            using (Stream outS = ne.Open())
+                            {
+                                if (replaceMetadata != null && e.FullName == "iTunesMetadata.plist")
+                                {
+                                    outS.Write(replaceMetadata, 0, replaceMetadata.Length);
+                                }
+                                else
+                                {
+                                    int read;
+                                    while ((read = inS.Read(buf, 0, buf.Length)) > 0)
+                                        outS.Write(buf, 0, read);
+                                }
+                            }
+                        }
+                        if (progressOut != null && progressOut.Length > 0)
+                            progressOut[0] = (int)(((long)(i + 1) * 95) / total);
+                    }
+                }
+            }
+            PatchCentral(dstPath, attrs);
+            int finalCount = 0;
+            bool hasPayload = false;
+            using (ZipArchive check = ZipFile.OpenRead(dstPath))
+            {
+                finalCount = check.Entries.Count;
+                foreach (ZipArchiveEntry e in check.Entries)
+                {
+                    if (e.FullName.StartsWith("Payload/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasPayload = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasPayload || finalCount == 0) throw new Exception("重新打包后的 IPA 缺少 Payload 目录");
+            if (progressOut != null && progressOut.Length > 0) progressOut[0] = 100;
+            return finalCount;
+        });
+    }
+
+    // 快速读取 IPA 内的 iTunesMetadata.plist 摘要状态（不解压整个包）
+    public static string InspectIpaStatus(string path)
+    {
+        try
+        {
+            using (ZipArchive z = ZipFile.OpenRead(path))
+            {
+                ZipArchiveEntry meta = z.GetEntry("iTunesMetadata.plist");
+                if (meta == null) return "已去更新";
+                byte[] data;
+                using (Stream s = meta.Open())
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    s.CopyTo(ms);
+                    data = ms.ToArray();
+                }
+                bool hasAcct = IpaPlistTool.HasAccountInfo(data);
+                bool isFakeOld = IpaPlistTool.IsFakeOld(data);
+                if (hasAcct && isFakeOld) return "含账号 · 伪旧版";
+                if (hasAcct) return "含账号信息";
+                if (isFakeOld) return "已清账号 · 伪旧版";
+                return "已清账号";
+            }
+        }
+        catch
+        {
+            return "无法读取";
         }
     }
 }
@@ -361,5 +460,85 @@ public static class IpaPlistTool
         sb.AppendLine("</plist>");
         info = "移除账号字段 " + removed + " 个";
         return Encoding.UTF8.GetBytes(sb.ToString());
+    }
+
+    public static bool HasAccountInfo(byte[] data)
+    {
+        if (data == null || data.Length == 0) return false;
+        try
+        {
+            if (IsBinary(data))
+            {
+                int offsetSize, refSize, topObject;
+                ulong[] offsets = GetOffsets(data, out offsetSize, out refSize, out topObject);
+                Obj top = ReadObj(data, offsetSize, refSize, offsets[topObject]);
+                if (top.Type != 0xD) return false;
+                for (int i = 0; i < top.Count; i++)
+                {
+                    Obj k = ReadObj(data, offsetSize, refSize, offsets[top.Refs[i]]);
+                    if (k.Type != 0x5 && k.Type != 0x6) continue;
+                    string key = ReadStr(data, k);
+                    if (string.Equals(key, "appleId", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(key, "apple-id", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(key, "userName", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    if (key == "com.apple.iTunesStore.downloadInfo")
+                    {
+                        Obj sub = ReadObj(data, offsetSize, refSize, offsets[top.Refs[top.Count + i]]);
+                        if (sub.Type == 0xD)
+                        {
+                            for (int j = 0; j < sub.Count; j++)
+                            {
+                                Obj sk = ReadObj(data, offsetSize, refSize, offsets[sub.Refs[j]]);
+                                if ((sk.Type == 0x5 || sk.Type == 0x6) && ReadStr(data, sk) == "accountInfo")
+                                    return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            string xml = Encoding.UTF8.GetString(data);
+            return xml.IndexOf("<key>appleId</key>", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   xml.IndexOf("<key>apple-id</key>", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   xml.IndexOf("<key>userName</key>", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   xml.IndexOf("<key>accountInfo</key>", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        catch { return false; }
+    }
+
+    public static bool IsFakeOld(byte[] data)
+    {
+        if (data == null || data.Length == 0) return false;
+        try
+        {
+            if (IsBinary(data))
+            {
+                int offsetSize, refSize, topObject;
+                ulong[] offsets = GetOffsets(data, out offsetSize, out refSize, out topObject);
+                Obj top = ReadObj(data, offsetSize, refSize, offsets[topObject]);
+                if (top.Type != 0xD) return false;
+                int curRef = -1, arrRef = -1;
+                for (int i = 0; i < top.Count; i++)
+                {
+                    Obj k = ReadObj(data, offsetSize, refSize, offsets[top.Refs[i]]);
+                    if (k.Type != 0x5 && k.Type != 0x6) continue;
+                    string key = ReadStr(data, k);
+                    if (key == "softwareVersionExternalIdentifier") curRef = top.Refs[top.Count + i];
+                    else if (key == "softwareVersionExternalIdentifiers") arrRef = top.Refs[top.Count + i];
+                }
+                if (curRef < 0 || arrRef < 0) return false;
+                Obj cur = ReadObj(data, offsetSize, refSize, offsets[curRef]);
+                Obj arr = ReadObj(data, offsetSize, refSize, offsets[arrRef]);
+                if (cur.Type != 0x1 || arr.Type != 0xA || arr.Count <= 1) return false;
+                Obj first = ReadObj(data, offsetSize, refSize, offsets[arr.Refs[0]]);
+                return first.Type == 0x1 && cur.IntVal == first.IntVal;
+            }
+            string xml = Encoding.UTF8.GetString(data);
+            var m1 = System.Text.RegularExpressions.Regex.Match(xml, @"<key>softwareVersionExternalIdentifiers</key>\s*<array>\s*<integer>(\d+)</integer>");
+            var m2 = System.Text.RegularExpressions.Regex.Match(xml, @"<key>softwareVersionExternalIdentifier</key>\s*<integer>(\d+)</integer>");
+            return m1.Success && m2.Success && m1.Groups[1].Value == m2.Groups[1].Value;
+        }
+        catch { return false; }
     }
 }
